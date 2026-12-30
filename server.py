@@ -1,4 +1,3 @@
-import base64
 import json
 import os
 from datetime import datetime
@@ -7,7 +6,8 @@ from pathlib import Path
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
-from openai import OpenAI
+from google import genai
+from google.genai import types
 from pydantic import BaseModel
 
 from excel_manager import add_expense, add_supermarket_items, detect_supermarket
@@ -15,13 +15,14 @@ from nextcloud_sync import ensure_nextcloud_folders, upload_to_nextcloud
 
 load_dotenv()
 
-OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "change-me-secret")
 NAS_DIR = Path(os.environ.get("NAS_DIR", "/app/data"))
 RECEIPTS_DIR = NAS_DIR / "receipts"
 RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY)
 api = FastAPI()
 
 
@@ -34,7 +35,7 @@ class IngNotification(BaseModel):
 
 def analyze_receipt(image_path: Path) -> dict:
     with open(image_path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("utf-8")
+        img_bytes = f.read()
 
     prompt = (
         "Extract receipt data as JSON with keys: "
@@ -46,23 +47,17 @@ def analyze_receipt(image_path: Path) -> dict:
         "item_category (Dairy, Produce, Meat, Bakery, Pantry, Beverages, Household, Other)."
     )
 
-    resp = client.chat.completions.create(
-        model="gpt-4o-mini",
-        response_format={"type": "json_object"},
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-                    },
-                ],
-            }
+    resp = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=[
+            types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
+            prompt,
         ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+        ),
     )
-    return json.loads(resp.choices[0].message.content)
+    return json.loads(resp.text)
 
 
 @api.on_event("startup")
@@ -122,4 +117,19 @@ async def ing_webhook(payload: IngNotification, x_secret: str = Header(default="
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     date_str = payload.date or datetime.now().strftime("%Y-%m-%d")
-    year
+    year = date_str[:4]
+    sm_match = detect_supermarket(payload.store)
+    category = "Supermarket" if sm_match else payload.category
+    status = add_expense(
+        NAS_DIR, date_str, sm_match or payload.store, category, payload.amount, "ING"
+    )
+    upload_to_nextcloud(NAS_DIR / f"expenses_{year}.xlsx", f"expenses_{year}.xlsx")
+
+    return {
+        "status": status,
+        "message": f"ING: {payload.store} | {payload.amount:.2f} €",
+    }
+
+
+if __name__ == "__main__":
+    uvicorn.run(api, host="0.0.0.0", port=8085)
