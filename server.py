@@ -1,5 +1,7 @@
+import io
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from google import genai
 from google.genai import types
+from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from excel_manager import add_expense, add_supermarket_items, detect_supermarket
@@ -16,11 +19,22 @@ from nextcloud_sync import ensure_nextcloud_folders, upload_to_nextcloud
 load_dotenv()
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "change-me-secret")
 NAS_DIR = Path(os.environ.get("NAS_DIR", "/app/data"))
 RECEIPTS_DIR = NAS_DIR / "receipts"
 RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
+
+MODELS_FALLBACK = list(
+    dict.fromkeys(
+        [
+            GEMINI_MODEL,
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ]
+    )
+)
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 api = FastAPI()
@@ -33,9 +47,24 @@ class IngNotification(BaseModel):
     category: str = "Other"
 
 
+def compress_image(image_bytes: bytes, max_size: int = 1400) -> bytes:
+    try:
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.thumbnail((max_size, max_size))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=82, optimize=True)
+        return out.getvalue()
+    except Exception as e:
+        print(f"[IMG] Compression skipped: {e}")
+        return image_bytes
+
+
 def analyze_receipt(image_path: Path) -> dict:
     with open(image_path, "rb") as f:
-        img_bytes = f.read()
+        img_bytes = compress_image(f.read())
 
     prompt = (
         "Extract receipt data as JSON with keys: "
@@ -47,17 +76,48 @@ def analyze_receipt(image_path: Path) -> dict:
         "item_category (Dairy, Produce, Meat, Bakery, Pantry, Beverages, Household, Other)."
     )
 
-    resp = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[
-            types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
-            prompt,
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-        ),
+    last_error = None
+    for model_name in MODELS_FALLBACK:
+        for attempt in range(1, 3):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
+                        prompt,
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                    ),
+                )
+                return json.loads(resp.text)
+            except Exception as e:
+                last_error = e
+                err = str(e).lower()
+                if any(
+                    k in err
+                    for k in (
+                        "503",
+                        "429",
+                        "overloaded",
+                        "unavailable",
+                        "resource_exhausted",
+                        "timeout",
+                    )
+                ):
+                    wait = 2 * attempt
+                    print(
+                        f"[AI] {model_name} busy (attempt {attempt}), retrying in {wait}s..."
+                    )
+                    time.sleep(wait)
+                else:
+                    print(f"[AI] {model_name} failed: {e}")
+                    break
+
+    raise HTTPException(
+        status_code=503,
+        detail=f"AI temporarily unavailable across all fallback models: {last_error}",
     )
-    return json.loads(resp.text)
 
 
 @api.on_event("startup")
