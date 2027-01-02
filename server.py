@@ -284,6 +284,13 @@ async def upload_receipt(
             NAS_DIR / f"supermarket_{year}.xlsx", f"supermarket_{year}.xlsx"
         )
         summary += f" | {count} προϊόντα"
+    upload_to_nextcloud(NAS_DIR / f"expenses_{year}.xlsx", f"expenses_{year}.xlsx")
+    upload_to_nextcloud(img_path, f"receipts/{img_name}")
+
+    return {
+        "status": status,
+        "message": summary,
+    }
 
 
 def log_raw_notification(title: str, body: str) -> None:
