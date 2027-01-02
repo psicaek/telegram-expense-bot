@@ -168,76 +168,75 @@ def add_expense(
     return "added"
 
 
-def add_supermarket_items(nas_dir, date_str: str, store: str, items: list[dict]) -> int:
-    year = date_str[:4]
-    path = nas_dir / f"supermarket_{year}.xlsx"
+MONTH_SHEETS = [
+    "01_Jan", "02_Feb", "03_Mar", "04_Apr", "05_May", "06_Jun",
+    "07_Jul", "08_Aug", "09_Sep", "10_Oct", "11_Nov", "12_Dec",
+]
 
-    if path.exists():
-        wb = load_workbook(path)
-        ws = wb["Items"] if "Items" in wb.sheetnames else wb.active
-        ws.title = "Items"
+
+def add_supermarket_items(nas_dir: str, date_str: str, store: str, items: list) -> int:
+    if not items:
+        return 0
+
+    year = date_str[:4]
+    month_idx = int(date_str[5:7]) - 1
+    month_sheet = MONTH_SHEETS[month_idx]
+    filepath = os.path.join(nas_dir, f"supermarket_{year}.xlsx")
+
+    if os.path.exists(filepath):
+        wb = load_workbook(filepath)
     else:
         wb = Workbook()
-        ws = wb.active
-        ws.title = "Items"
-        ws.append(
-            ["Date", "Store", "Product", "Raw Name", "Qty", "Price (EUR)", "Category"]
-        )
+        wb.active.title = "Summary"
+        for m in MONTH_SHEETS:
+            ws_m = wb.create_sheet(m)
+            ws_m.append(["Date", "Store", "Item", "Qty", "Price (€)", "Item Category"])
 
+    if month_sheet not in wb.sheetnames:
+        ws = wb.create_sheet(month_sheet)
+        ws.append(["Date", "Store", "Item", "Qty", "Price (€)", "Item Category"])
+    else:
+        ws = wb[month_sheet]
+
+    added = 0
     for item in items:
-        product = (item.get("product") or item.get("name") or "Unknown").strip().title()
-        raw_name = (item.get("name") or product).strip()
+        name = item.get("normalized_name") or item.get("name") or "Unknown"
         qty = float(item.get("qty") or 1)
-        price = float(item.get("price") or 0.0)
-        cat = item.get("item_category") or "Other"
-        ws.append(
-            [date_str, store, product, raw_name, round(qty, 3), round(price, 2), cat]
-        )
+        price = float(item.get("price") or 0)
+        cat = item.get("category") or "Other"
+        ws.append([date_str, store, name, qty, round(price, 2), cat])
+        added += 1
 
-    # Αυτόματος ετήσιος counter στο 2ο φύλλο "Yearly Summary"
-    stats = defaultdict(
-        lambda: {"category": "Other", "times": 0, "qty": 0.0, "spent": 0.0}
-    )
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        if not row or len(row) < 6 or not row[2]:
+    # Rebuild Yearly Products summary from the 12 monthly sheets ONLY (never Summary)
+    stats = {}
+    for m in MONTH_SHEETS:
+        if m not in wb.sheetnames:
             continue
-        try:
-            qty_val = float(row[4] or 0)
-            price_val = float(row[5] or 0)
-        except (ValueError, TypeError):
-            continue
-        prod = str(row[2]).strip()
-        if not prod or prod.startswith("="):
-            continue
-        entry = stats.setdefault(prod, {"count": 0, "qty": 0.0, "total": 0.0})
-        entry["count"] = entry.get("count", 0) + 1
-        entry["qty"] = entry.get("qty", 0.0) + qty_val
-        entry["total"] = entry.get("total", 0.0) + price_val
-        stats[prod]["count"] += 1
-        stats[prod]["qty"] += qty_val
-        stats[prod]["total"] += price_val
+        for row in wb[m].iter_rows(min_row=2, values_only=True):
+            if not row or len(row) < 5 or not row[2]:
+                continue
+            prod = str(row[2]).strip()
+            if not prod or prod.startswith("="):
+                continue
+            try:
+                q = float(row[3] or 0)
+                p = float(row[4] or 0)
+            except (ValueError, TypeError):
+                continue
+            entry = stats.setdefault(prod, {"times": 0, "qty": 0.0, "total": 0.0})
+            entry["times"] += 1
+            entry["qty"] += q
+            entry["total"] += p
 
-    if "Yearly Summary" in wb.sheetnames:
-        del wb["Yearly Summary"]
-    summary_ws = wb.create_sheet("Yearly Summary")
-    summary_ws.append(
-        ["Product", "Category", "Times Bought", "Total Qty", "Total Spent (EUR)"]
-    )
-
+    if "Yearly Products" in wb.sheetnames:
+        del wb["Yearly Products"]
+    ws_sum = wb.create_sheet("Yearly Products")
+    ws_sum.append(["Product", "Times Bought", "Total Qty", "Total Spent (€)"])
     for prod, s in sorted(stats.items(), key=lambda x: x[1]["times"], reverse=True):
-        summary_ws.append(
-            [
-                prod,
-                s["category"],
-                s["times"],
-                round(s["qty"], 2),
-                round(s["spent"], 2),
-            ]
-        )
+        ws_sum.append([prod, s["times"], round(s["qty"], 2), round(s["total"], 2)])
 
-    wb.save(path)
-    return len(items)
-
+    wb.save(filepath)
+    return added
 
 def add_fuel_entry(
     nas_dir,
