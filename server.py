@@ -48,9 +48,13 @@ api = FastAPI()
 
 class IngNotification(BaseModel):
     date: str | None = None
-    store: str
-    amount: float
+    store: str | None = None
+    amount: float | None = None
+    currency: str = "EUR"
     category: str = "Other"
+    title: str | None = None
+    body: str | None = None
+    text: str | None = None
 
 
 def convert_to_eur(amount: float, currency: str, date_str: str) -> tuple[float, float]:
@@ -164,6 +168,35 @@ def health():
     return {"status": "ok"}
 
 
+VALID_CATEGORIES = {
+    "Supermarket",
+    "Fuel",
+    "Dining",
+    "Transport",
+    "Utilities",
+    "Health",
+    "Shopping",
+    "Other",
+}
+
+
+def classify_merchant(store_text: str) -> str:
+    prompt = (
+        "Classify this bank transaction merchant/location into ONE category "
+        "(Supermarket, Fuel, Dining, Transport, Utilities, Health, Shopping, Other). "
+        f"Reply with ONLY the single category word. Merchant: {store_text}"
+    )
+    for model_name in MODELS_FALLBACK:
+        try:
+            resp = client.models.generate_content(model=model_name, contents=prompt)
+            cat = resp.text.strip().split()[0].strip(".,:")
+            if cat in VALID_CATEGORIES:
+                return cat
+        except Exception:
+            continue
+    return "Other"
+
+
 @api.post("/upload-receipt")
 async def upload_receipt(
     file: UploadFile = File(...),
@@ -243,6 +276,40 @@ async def upload_receipt(
     return {"status": status, "message": summary}
 
 
+def log_raw_notification(title: str, body: str) -> None:
+    log_path = NAS_DIR / "notifications.log"
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"[{ts}] TITLE: {title!r} | BODY: {body!r}\n")
+
+
+def parse_notification_with_ai(title: str, body: str) -> dict:
+    prompt = (
+        "You receive a mobile banking push notification (ING, Revolut, Commerzbank, N26, etc.). "
+        "Return JSON with keys: "
+        "is_expense (boolean: true ONLY for outgoing card payments/purchases; false for incoming money, promos, OTP, login alerts), "
+        "store (clean merchant name, string), "
+        "amount (positive number in original currency, 0 if not an expense), "
+        "currency (3-letter ISO 4217 code, e.g. EUR, CZK, PLN, CHF, GBP, USD), "
+        "category (Supermarket, Fuel, Dining, Transport, Utilities, Health, Shopping, Other).\n"
+        f"Title: {title}\nBody: {body}"
+    )
+    for model_name in MODELS_FALLBACK:
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                ),
+            )
+            return json.loads(resp.text)
+        except Exception as e:
+            print(f"[AI-NOTIF] {model_name} failed: {e}")
+            continue
+    raise HTTPException(status_code=503, detail="AI failed to parse notification")
+
+
 @api.post("/ing-webhook")
 async def ing_webhook(payload: IngNotification, x_secret: str = Header(default="")):
     if x_secret != WEBHOOK_SECRET:
@@ -250,16 +317,42 @@ async def ing_webhook(payload: IngNotification, x_secret: str = Header(default="
 
     date_str = payload.date or datetime.now().strftime("%Y-%m-%d")
     year = date_str[:4]
-    sm_match = detect_supermarket(payload.store)
-    category = "Supermarket" if sm_match else payload.category
-    status = add_expense(
-        NAS_DIR, date_str, sm_match or payload.store, category, payload.amount, "ING"
-    )
+
+    if payload.title or payload.body or payload.text:
+        title = payload.title or ""
+        body = payload.body or payload.text or ""
+        log_raw_notification(title, body)
+        parsed = parse_notification_with_ai(title, body)
+
+        if not parsed.get("is_expense") or float(parsed.get("amount") or 0) <= 0:
+            return {"status": "ignored", "message": "Not an expense notification"}
+
+        store = parsed.get("store") or "Unknown"
+        raw_amount = float(parsed["amount"])
+        currency = (parsed.get("currency") or "EUR").upper()
+        category = parsed.get("category") or "Other"
+    else:
+        if not payload.store or payload.amount is None:
+            raise HTTPException(
+                status_code=422, detail="Provide either title/body or store/amount"
+            )
+        store = payload.store
+        raw_amount = float(payload.amount)
+        currency = (payload.currency or "EUR").upper()
+        category = (
+            payload.category
+            if payload.category != "Other"
+            else classify_merchant(store)
+        )
+
+    amount_eur, _ = convert_to_eur(raw_amount, currency, date_str)
+    status = add_expense(NAS_DIR, date_str, store, category, amount_eur, "Bank")
     upload_to_nextcloud(NAS_DIR / f"expenses_{year}.xlsx", f"expenses_{year}.xlsx")
 
+    fx_note = f" [{raw_amount:.2f} {currency}]" if currency != "EUR" else ""
     return {
         "status": status,
-        "message": f"ING: {payload.store} | {payload.amount:.2f} €",
+        "message": f"Bank: {store} | {amount_eur:.2f} €{fx_note} ({category})",
     }
 
 
