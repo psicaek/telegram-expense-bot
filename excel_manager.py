@@ -162,7 +162,7 @@ def add_expense(
                 row[5].value = receipt_file  # συνδέει τη φωτό της απόδειξης
                 wb.save(path)
                 return "merged_photo"
-            return "merged_duplicate"
+            return "duplicate"
 
     ws.append(
         [date_str, store, category, round(float(amount), 2), source, receipt_file]
