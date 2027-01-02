@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import requests
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
@@ -13,7 +14,12 @@ from google.genai import types
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
-from excel_manager import add_expense, add_supermarket_items, detect_supermarket
+from excel_manager import (
+    add_expense,
+    add_fuel_entry,
+    add_supermarket_items,
+    detect_supermarket,
+)
 from nextcloud_sync import ensure_nextcloud_folders, upload_to_nextcloud
 
 load_dotenv()
@@ -47,6 +53,28 @@ class IngNotification(BaseModel):
     category: str = "Other"
 
 
+def convert_to_eur(amount: float, currency: str, date_str: str) -> tuple[float, float]:
+    """Returns (amount_in_eur, fx_rate)."""
+    curr = (currency or "EUR").strip().upper()
+    if curr in ("EUR", "€", ""):
+        return round(amount, 2), 1.0
+
+    for endpoint in (
+        f"https://api.frankfurter.app/{date_str}",
+        "https://api.frankfurter.app/latest",
+    ):
+        try:
+            r = requests.get(endpoint, params={"from": curr, "to": "EUR"}, timeout=8)
+            if r.ok:
+                rate = float(r.json()["rates"]["EUR"])
+                return round(amount * rate, 2), rate
+        except Exception as e:
+            print(f"[FX] Lookup failed ({endpoint}): {e}")
+
+    print(f"[FX] Could not convert {curr} -> EUR, keeping raw amount")
+    return round(amount, 2), 1.0
+
+
 def compress_image(image_bytes: bytes, max_size: int = 1400) -> bytes:
     try:
         img = Image.open(io.BytesIO(image_bytes))
@@ -67,13 +95,19 @@ def analyze_receipt(image_path: Path) -> dict:
         img_bytes = compress_image(f.read())
 
     prompt = (
-        "Extract receipt data as JSON with keys: "
-        "date (YYYY-MM-DD), store (string), category "
-        "(Supermarket, Dining, Transport, Utilities, Health, Shopping, Other), "
-        "total_amount (number). "
-        "If the store is REWE, LIDL, DM, ALDI, or EDEKA, also include 'items': "
-        "a list of objects with keys: name (string), qty (number), price (number), "
-        "item_category (Dairy, Produce, Meat, Bakery, Pantry, Beverages, Household, Other)."
+        "Analyze the receipt (store name, address, country, and purchased items) and return JSON with keys: "
+        "date (YYYY-MM-DD), store (clean store name), "
+        "currency (3-letter ISO 4217 code, e.g. EUR, CZK, PLN, CHF, GBP, USD; Kč=CZK, zł=PLN), "
+        "category (choose the best match: Supermarket, Fuel, Dining, Transport, Utilities, Health, Shopping, Other), "
+        "total_amount (number in original currency). "
+        "Determine the category yourself from the merchant, address, and items. "
+        "If category is 'Fuel' (any gas/petrol station worldwide), include 'fuel': "
+        "{fuel_type (string), liters (number), price_per_liter (number in original currency)}. "
+        "If category is 'Supermarket' (any grocery store, supermarket, or drugstore worldwide), include 'items': "
+        "list of {name (exact receipt text), "
+        "product (normalized generic singular/common name in English, e.g. Milk, Eggs, Flour, Sugar, Bread, Tomatoes, Potatoes, Cheese, Chicken, Beer, Coffee), "
+        "qty (number), price (number in original currency), "
+        "item_category (Dairy, Produce, Meat, Bakery, Pantry, Beverages, Household, Other)}."
     )
 
     last_error = None
@@ -150,19 +184,57 @@ async def upload_receipt(
     date_str = data.get("date") or datetime.now().strftime("%Y-%m-%d")
     year = date_str[:4]
     store = data.get("store", "Unknown")
-    amount = float(data.get("total_amount", 0.0))
+    currency = (data.get("currency") or "EUR").upper()
+    raw_amount = float(data.get("total_amount", 0.0))
+    amount_eur, fx_rate = convert_to_eur(raw_amount, currency, date_str)
+
     sm_match = detect_supermarket(store)
-    category = "Supermarket" if sm_match else data.get("category", "Other")
+    fuel_info = data.get("fuel")
+    if fuel_info:
+        category = "Fuel"
+    elif sm_match:
+        category = "Supermarket"
+    else:
+        category = data.get("category", "Other")
 
     status = add_expense(
-        NAS_DIR, date_str, sm_match or store, category, amount, "Photo", img_name
+        NAS_DIR, date_str, sm_match or store, category, amount_eur, "Photo", img_name
     )
     upload_to_nextcloud(NAS_DIR / f"expenses_{year}.xlsx", f"expenses_{year}.xlsx")
     upload_to_nextcloud(img_path, f"receipts/{img_name}")
 
-    summary = f"{sm_match or store} | {amount:.2f} € ({category})"
+    fx_note = f" [{raw_amount:.2f} {currency}]" if currency != "EUR" else ""
+    summary = f"{sm_match or store} | {amount_eur:.2f} €{fx_note} ({category})"
+
+    if fuel_info:
+        liters = float(fuel_info.get("liters", 0.0))
+        ppl_raw = float(fuel_info.get("price_per_liter", 0.0))
+        ppl_eur = (
+            round(ppl_raw * fx_rate, 3)
+            if ppl_raw > 0
+            else (round(amount_eur / liters, 3) if liters > 0 else 0.0)
+        )
+        fuel_type = fuel_info.get("fuel_type", "Fuel")
+        add_fuel_entry(
+            NAS_DIR,
+            date_str,
+            store,
+            fuel_type,
+            liters,
+            ppl_eur,
+            amount_eur,
+            currency,
+            raw_amount,
+        )
+        upload_to_nextcloud(NAS_DIR / f"fuel_{year}.xlsx", f"fuel_{year}.xlsx")
+        summary += f" | {liters:.2f} L {fuel_type} ({ppl_eur:.3f} €/L)"
+
     if sm_match and data.get("items"):
-        count = add_supermarket_items(NAS_DIR, date_str, sm_match, data["items"])
+        items_eur = [
+            {**item, "price": round(float(item.get("price", 0.0)) * fx_rate, 2)}
+            for item in data["items"]
+        ]
+        count = add_supermarket_items(NAS_DIR, date_str, sm_match, items_eur)
         upload_to_nextcloud(
             NAS_DIR / f"supermarket_{year}.xlsx", f"supermarket_{year}.xlsx"
         )

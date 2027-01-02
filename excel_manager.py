@@ -1,6 +1,7 @@
 from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from collections import defaultdict
 
 MONTH_SHEETS = [
     "01_Jan", "02_Feb", "03_Mar", "04_Apr", "05_May", "06_Jun",
@@ -131,24 +132,98 @@ def add_expense(
     return "added"
 
 
-def add_supermarket_items(nas_dir: Path, date_str: str, store: str, items: list[dict]) -> int:
-    year = int(date_str[:4])
+def add_supermarket_items(nas_dir, date_str: str, store: str, items: list[dict]) -> int:
+    year = date_str[:4]
     path = nas_dir / f"supermarket_{year}.xlsx"
-    if not path.exists():
-        init_supermarket_workbook(path)
 
-    wb = load_workbook(path)
-    ws = wb[_month_sheet_name(date_str)]
+    if path.exists():
+        wb = load_workbook(path)
+        ws = wb["Items"] if "Items" in wb.sheetnames else wb.active
+        ws.title = "Items"
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Items"
+        ws.append(["Date", "Store", "Product", "Raw Name", "Qty", "Price (EUR)", "Category"])
 
     for item in items:
-        ws.append([
-            date_str,
-            store,
-            item.get("name", "Unknown"),
-            item.get("qty", 1),
-            round(float(item.get("price", 0.0)), 2),
-            item.get("item_category", "Other"),
+        product = (item.get("product") or item.get("name") or "Unknown").strip().title()
+        raw_name = (item.get("name") or product).strip()
+        qty = float(item.get("qty") or 1)
+        price = float(item.get("price") or 0.0)
+        cat = item.get("item_category") or "Other"
+        ws.append([date_str, store, product, raw_name, round(qty, 3), round(price, 2), cat])
+
+    # Αυτόματος ετήσιος counter στο 2ο φύλλο "Yearly Summary"
+    stats = defaultdict(lambda: {"category": "Other", "times": 0, "qty": 0.0, "spent": 0.0})
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if not row or not row[2]:
+            continue
+        prod = str(row[2]).strip().title()
+        stats[prod]["category"] = row[6] or "Other"
+        stats[prod]["times"] += 1
+        stats[prod]["qty"] += float(row[4] or 0)
+        stats[prod]["spent"] += float(row[5] or 0)
+
+    if "Yearly Summary" in wb.sheetnames:
+        del wb["Yearly Summary"]
+    summary_ws = wb.create_sheet("Yearly Summary")
+    summary_ws.append(["Product", "Category", "Times Bought", "Total Qty", "Total Spent (EUR)"])
+
+    for prod, s in sorted(stats.items(), key=lambda x: x[1]["times"], reverse=True):
+        summary_ws.append([
+            prod,
+            s["category"],
+            s["times"],
+            round(s["qty"], 2),
+            round(s["spent"], 2),
         ])
 
     wb.save(path)
     return len(items)
+
+
+
+def add_fuel_entry(
+    nas_dir,
+    date_str: str,
+    station: str,
+    fuel_type: str,
+    liters: float,
+    price_per_liter_eur: float,
+    total_eur: float,
+    original_currency: str = "EUR",
+    original_amount: float | None = None,
+) -> None:
+    year = date_str[:4]
+    path = nas_dir / f"fuel_{year}.xlsx"
+
+    if path.exists():
+        wb = load_workbook(path)
+        ws = wb.active
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Fuel"
+        ws.append([
+            "Date",
+            "Station",
+            "Fuel Type",
+            "Liters",
+            "EUR / Liter",
+            "Total (EUR)",
+            "Original Currency",
+            "Original Amount",
+        ])
+
+    ws.append([
+        date_str,
+        station,
+        fuel_type,
+        round(liters, 3),
+        round(price_per_liter_eur, 3),
+        round(total_eur, 2),
+        original_currency,
+        round(original_amount if original_amount is not None else total_eur, 2),
+    ])
+    wb.save(path)
