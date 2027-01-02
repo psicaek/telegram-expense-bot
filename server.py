@@ -233,8 +233,12 @@ async def upload_receipt(
     status = add_expense(
         NAS_DIR, date_str, sm_match or store, category, amount_eur, "Photo", img_name
     )
-    upload_to_nextcloud(NAS_DIR / f"expenses_{year}.xlsx", f"expenses_{year}.xlsx")
-    upload_to_nextcloud(img_path, f"receipts/{img_name}")
+    if status == "duplicate":
+        img_path.unlink(missing_ok=True)
+        return {
+            "status": "duplicate",
+            "message": f"Ήδη καταχωρημένη: {sm_match or store} ({amount_eur:.2f} €)",
+        }
 
     fx_note = f" [{raw_amount:.2f} {currency}]" if currency != "EUR" else ""
     summary = f"{sm_match or store} | {amount_eur:.2f} €{fx_note} ({category})"
@@ -269,7 +273,9 @@ async def upload_receipt(
                 "normalized_name": item.get("product") or item.get("name", "Unknown"),
                 "qty": float(item.get("qty", 1) or 1),
                 "price": round(float(item.get("price", 0.0) or 0.0) * fx_rate, 2),
-                "category": item.get("item_category") or item.get("category") or "Other",
+                "category": item.get("item_category")
+                or item.get("category")
+                or "Other",
             }
             for item in data["items"]
         ]

@@ -161,6 +161,7 @@ def add_expense(
                 row[1].value = store  # ενημερώνει το κομμένο όνομα της τράπεζας
                 row[5].value = receipt_file  # συνδέει τη φωτό της απόδειξης
                 wb.save(path)
+                return "merged_photo"
             return "merged_duplicate"
 
     ws.append(
