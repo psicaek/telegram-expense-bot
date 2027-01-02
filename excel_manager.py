@@ -209,6 +209,10 @@ def add_supermarket_items(nas_dir, date_str: str, store: str, items: list[dict])
         prod = str(row[2]).strip()
         if not prod or prod.startswith("="):
             continue
+        entry = stats.setdefault(prod, {"count": 0, "qty": 0.0, "total": 0.0})
+        entry["count"] = entry.get("count", 0) + 1
+        entry["qty"] = entry.get("qty", 0.0) + qty_val
+        entry["total"] = entry.get("total", 0.0) + price_val
         stats[prod]["count"] += 1
         stats[prod]["qty"] += qty_val
         stats[prod]["total"] += price_val
