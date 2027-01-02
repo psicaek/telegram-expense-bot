@@ -4,10 +4,28 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from collections import defaultdict
 
 MONTH_SHEETS = [
-    "01_Jan", "02_Feb", "03_Mar", "04_Apr", "05_May", "06_Jun",
-    "07_Jul", "08_Aug", "09_Sep", "10_Oct", "11_Nov", "12_Dec",
+    "01_Jan",
+    "02_Feb",
+    "03_Mar",
+    "04_Apr",
+    "05_May",
+    "06_Jun",
+    "07_Jul",
+    "08_Aug",
+    "09_Sep",
+    "10_Oct",
+    "11_Nov",
+    "12_Dec",
 ]
-CATEGORIES = ["Supermarket", "Dining", "Transport", "Utilities", "Health", "Shopping", "Other"]
+CATEGORIES = [
+    "Supermarket",
+    "Dining",
+    "Transport",
+    "Utilities",
+    "Health",
+    "Shopping",
+    "Other",
+]
 SUPERMARKETS = ["REWE", "LIDL", "DM", "ALDI", "EDEKA"]
 
 HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
@@ -37,7 +55,9 @@ def init_expenses_workbook(path: Path) -> None:
     _style_header(summary, ["Month", "Total (€)"])
     for i, m in enumerate(MONTH_SHEETS, start=2):
         summary.cell(row=i, column=1, value=m)
-        summary.cell(row=i, column=2, value=f"=SUM('{m}'!D2:D1000)").number_format = "#,##0.00"
+        summary.cell(row=i, column=2, value=f"=SUM('{m}'!D2:D1000)").number_format = (
+            "#,##0.00"
+        )
 
     summary.cell(row=14, column=1, value="ANNUAL TOTAL").font = BOLD_FONT
     total_cell = summary.cell(row=14, column=2, value="=SUM(B2:B13)")
@@ -51,12 +71,16 @@ def init_expenses_workbook(path: Path) -> None:
 
     for idx, cat in enumerate(CATEGORIES, start=2):
         summary.cell(row=idx, column=4, value=cat)
-        formula = "+".join([f"SUMIF('{m}'!C2:C1000, D{idx}, '{m}'!D2:D1000)" for m in MONTH_SHEETS])
+        formula = "+".join(
+            [f"SUMIF('{m}'!C2:C1000, D{idx}, '{m}'!D2:D1000)" for m in MONTH_SHEETS]
+        )
         summary.cell(row=idx, column=5, value=f"={formula}").number_format = "#,##0.00"
 
     for m in MONTH_SHEETS:
         ws = wb.create_sheet(title=m)
-        _style_header(ws, ["Date", "Store", "Category", "Amount (€)", "Source", "Receipt File"])
+        _style_header(
+            ws, ["Date", "Store", "Category", "Amount (€)", "Source", "Receipt File"]
+        )
 
     wb.save(path)
 
@@ -77,18 +101,24 @@ def init_supermarket_workbook(path: Path) -> None:
                 column=s_idx,
                 value=f"=SUMIF('{m}'!B2:B2000, \"{store}\", '{m}'!E2:E2000)",
             ).number_format = "#,##0.00"
-        summary.cell(row=i, column=len(headers), value=f"=SUM(B{i}:F{i})").number_format = "#,##0.00"
+        summary.cell(
+            row=i, column=len(headers), value=f"=SUM(B{i}:F{i})"
+        ).number_format = "#,##0.00"
 
     summary.cell(row=14, column=1, value="ANNUAL TOTAL").font = BOLD_FONT
     for c in range(2, len(headers) + 1):
         col_letter = chr(64 + c)
-        cell = summary.cell(row=14, column=c, value=f"=SUM({col_letter}2:{col_letter}13)")
+        cell = summary.cell(
+            row=14, column=c, value=f"=SUM({col_letter}2:{col_letter}13)"
+        )
         cell.font = BOLD_FONT
         cell.number_format = "#,##0.00"
 
     for m in MONTH_SHEETS:
         ws = wb.create_sheet(title=m)
-        _style_header(ws, ["Date", "Store", "Item", "Qty", "Price (€)", "Item Category"])
+        _style_header(
+            ws, ["Date", "Store", "Item", "Qty", "Price (€)", "Item Category"]
+        )
 
     wb.save(path)
 
@@ -120,14 +150,20 @@ def add_expense(
 
     for row in ws.iter_rows(min_row=2, values_only=False):
         r_date, r_store, _, r_amount, _, r_file = [c.value for c in row[:6]]
-        if r_date == date_str and r_amount is not None and abs(float(r_amount) - float(amount)) < 0.02:
+        if (
+            r_date == date_str
+            and r_amount is not None
+            and abs(float(r_amount) - float(amount)) < 0.02
+        ):
             if r_store and store.lower() in str(r_store).lower():
                 if receipt_file and not r_file:
                     row[5].value = receipt_file
                     wb.save(path)
                 return "merged_duplicate"
 
-    ws.append([date_str, store, category, round(float(amount), 2), source, receipt_file])
+    ws.append(
+        [date_str, store, category, round(float(amount), 2), source, receipt_file]
+    )
     wb.save(path)
     return "added"
 
@@ -144,7 +180,9 @@ def add_supermarket_items(nas_dir, date_str: str, store: str, items: list[dict])
         wb = Workbook()
         ws = wb.active
         ws.title = "Items"
-        ws.append(["Date", "Store", "Product", "Raw Name", "Qty", "Price (EUR)", "Category"])
+        ws.append(
+            ["Date", "Store", "Product", "Raw Name", "Qty", "Price (EUR)", "Category"]
+        )
 
     for item in items:
         product = (item.get("product") or item.get("name") or "Unknown").strip().title()
@@ -152,36 +190,49 @@ def add_supermarket_items(nas_dir, date_str: str, store: str, items: list[dict])
         qty = float(item.get("qty") or 1)
         price = float(item.get("price") or 0.0)
         cat = item.get("item_category") or "Other"
-        ws.append([date_str, store, product, raw_name, round(qty, 3), round(price, 2), cat])
+        ws.append(
+            [date_str, store, product, raw_name, round(qty, 3), round(price, 2), cat]
+        )
 
     # Αυτόματος ετήσιος counter στο 2ο φύλλο "Yearly Summary"
-    stats = defaultdict(lambda: {"category": "Other", "times": 0, "qty": 0.0, "spent": 0.0})
+    stats = defaultdict(
+        lambda: {"category": "Other", "times": 0, "qty": 0.0, "spent": 0.0}
+    )
     for row in ws.iter_rows(min_row=2, values_only=True):
-        if not row or not row[2]:
+        if not row or len(row) < 6 or not row[2]:
             continue
-        prod = str(row[2]).strip().title()
-        stats[prod]["category"] = row[6] or "Other"
-        stats[prod]["times"] += 1
-        stats[prod]["qty"] += float(row[4] or 0)
-        stats[prod]["spent"] += float(row[5] or 0)
+        try:
+            qty_val = float(row[4] or 0)
+            price_val = float(row[5] or 0)
+        except (ValueError, TypeError):
+            continue
+        prod = str(row[2]).strip()
+        if not prod or prod.startswith("="):
+            continue
+        stats[prod]["count"] += 1
+        stats[prod]["qty"] += qty_val
+        stats[prod]["total"] += price_val
 
     if "Yearly Summary" in wb.sheetnames:
         del wb["Yearly Summary"]
     summary_ws = wb.create_sheet("Yearly Summary")
-    summary_ws.append(["Product", "Category", "Times Bought", "Total Qty", "Total Spent (EUR)"])
+    summary_ws.append(
+        ["Product", "Category", "Times Bought", "Total Qty", "Total Spent (EUR)"]
+    )
 
     for prod, s in sorted(stats.items(), key=lambda x: x[1]["times"], reverse=True):
-        summary_ws.append([
-            prod,
-            s["category"],
-            s["times"],
-            round(s["qty"], 2),
-            round(s["spent"], 2),
-        ])
+        summary_ws.append(
+            [
+                prod,
+                s["category"],
+                s["times"],
+                round(s["qty"], 2),
+                round(s["spent"], 2),
+            ]
+        )
 
     wb.save(path)
     return len(items)
-
 
 
 def add_fuel_entry(
@@ -205,25 +256,29 @@ def add_fuel_entry(
         wb = Workbook()
         ws = wb.active
         ws.title = "Fuel"
-        ws.append([
-            "Date",
-            "Station",
-            "Fuel Type",
-            "Liters",
-            "EUR / Liter",
-            "Total (EUR)",
-            "Original Currency",
-            "Original Amount",
-        ])
+        ws.append(
+            [
+                "Date",
+                "Station",
+                "Fuel Type",
+                "Liters",
+                "EUR / Liter",
+                "Total (EUR)",
+                "Original Currency",
+                "Original Amount",
+            ]
+        )
 
-    ws.append([
-        date_str,
-        station,
-        fuel_type,
-        round(liters, 3),
-        round(price_per_liter_eur, 3),
-        round(total_eur, 2),
-        original_currency,
-        round(original_amount if original_amount is not None else total_eur, 2),
-    ])
+    ws.append(
+        [
+            date_str,
+            station,
+            fuel_type,
+            round(liters, 3),
+            round(price_per_liter_eur, 3),
+            round(total_eur, 2),
+            original_currency,
+            round(original_amount if original_amount is not None else total_eur, 2),
+        ]
+    )
     wb.save(path)
