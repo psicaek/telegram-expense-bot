@@ -2,6 +2,7 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from collections import defaultdict
+import os
 
 MONTH_SHEETS = [
     "01_Jan",
@@ -169,8 +170,18 @@ def add_expense(
 
 
 MONTH_SHEETS = [
-    "01_Jan", "02_Feb", "03_Mar", "04_Apr", "05_May", "06_Jun",
-    "07_Jul", "08_Aug", "09_Sep", "10_Oct", "11_Nov", "12_Dec",
+    "01_Jan",
+    "02_Feb",
+    "03_Mar",
+    "04_Apr",
+    "05_May",
+    "06_Jun",
+    "07_Jul",
+    "08_Aug",
+    "09_Sep",
+    "10_Oct",
+    "11_Nov",
+    "12_Dec",
 ]
 
 
@@ -237,6 +248,7 @@ def add_supermarket_items(nas_dir: str, date_str: str, store: str, items: list) 
 
     wb.save(filepath)
     return added
+
 
 def add_fuel_entry(
     nas_dir,
