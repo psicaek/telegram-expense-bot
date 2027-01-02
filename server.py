@@ -262,18 +262,22 @@ async def upload_receipt(
         upload_to_nextcloud(NAS_DIR / f"fuel_{year}.xlsx", f"fuel_{year}.xlsx")
         summary += f" | {liters:.2f} L {fuel_type} ({ppl_eur:.3f} €/L)"
 
-    if sm_match and data.get("items"):
+    if category == "Supermarket" and data.get("items"):
         items_eur = [
-            {**item, "price": round(float(item.get("price", 0.0)) * fx_rate, 2)}
+            {
+                "name": item.get("name", "Unknown"),
+                "normalized_name": item.get("product") or item.get("name", "Unknown"),
+                "qty": float(item.get("qty", 1) or 1),
+                "price": round(float(item.get("price", 0.0) or 0.0) * fx_rate, 2),
+                "category": item.get("item_category") or item.get("category") or "Other",
+            }
             for item in data["items"]
         ]
-        count = add_supermarket_items(NAS_DIR, date_str, sm_match, items_eur)
+        count = add_supermarket_items(NAS_DIR, date_str, sm_match or store, items_eur)
         upload_to_nextcloud(
             NAS_DIR / f"supermarket_{year}.xlsx", f"supermarket_{year}.xlsx"
         )
         summary += f" | {count} προϊόντα"
-
-    return {"status": status, "message": summary}
 
 
 def log_raw_notification(title: str, body: str) -> None:

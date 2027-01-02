@@ -26,6 +26,7 @@ CATEGORIES = [
     "Health",
     "Shopping",
     "Other",
+    "Fuel",
 ]
 SUPERMARKETS = ["REWE", "LIDL", "DM", "ALDI", "EDEKA"]
 
@@ -152,37 +153,21 @@ def add_expense(
     for row in ws.iter_rows(min_row=2, values_only=False):
         r_date, r_store, _, r_amount, _, r_file = [c.value for c in row[:6]]
         if (
-            r_date == date_str
+            str(r_date or "").strip() == date_str
             and r_amount is not None
             and abs(float(r_amount) - float(amount)) < 0.02
         ):
-            if r_store and store.lower() in str(r_store).lower():
-                if receipt_file and not r_file:
-                    row[5].value = receipt_file
-                    wb.save(path)
-                return "merged_duplicate"
+            if receipt_file and not r_file:
+                row[1].value = store  # ενημερώνει το κομμένο όνομα της τράπεζας
+                row[5].value = receipt_file  # συνδέει τη φωτό της απόδειξης
+                wb.save(path)
+            return "merged_duplicate"
 
     ws.append(
         [date_str, store, category, round(float(amount), 2), source, receipt_file]
     )
     wb.save(path)
     return "added"
-
-
-MONTH_SHEETS = [
-    "01_Jan",
-    "02_Feb",
-    "03_Mar",
-    "04_Apr",
-    "05_May",
-    "06_Jun",
-    "07_Jul",
-    "08_Aug",
-    "09_Sep",
-    "10_Oct",
-    "11_Nov",
-    "12_Dec",
-]
 
 
 def add_supermarket_items(nas_dir: str, date_str: str, store: str, items: list) -> int:
